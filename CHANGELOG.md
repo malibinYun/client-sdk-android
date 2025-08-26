@@ -1,5 +1,11 @@
 # client-sdk-android
 
+## 2.20.2
+
+### Patch Changes
+
+- Fix VirtualBackgroundVideoProcessor not responding to changes in backgroundImage - [#752](https://github.com/livekit/client-sdk-android/pull/752) ([@davidliu](https://github.com/davidliu))
+
 ## 2.20.1
 
 ### Patch Changes
