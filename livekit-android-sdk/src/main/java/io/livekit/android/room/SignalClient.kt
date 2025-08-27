@@ -1,5 +1,22 @@
+/*
+ * Copyright 2023-2025 LiveKit, Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package io.livekit.android.room
 
+import androidx.annotation.VisibleForTesting
 import com.vdurmont.semver4j.Semver
 import io.livekit.android.ConnectOptions
 import io.livekit.android.RoomOptions
@@ -11,23 +28,37 @@ import io.livekit.android.stats.getClientInfo
 import io.livekit.android.util.CloseableCoroutineScope
 import io.livekit.android.util.Either
 import io.livekit.android.util.LKLog
+import io.livekit.android.util.toHttpUrl
+import io.livekit.android.util.toWebsocketUrl
 import io.livekit.android.webrtc.toProtoSessionDescription
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import livekit.LivekitModels
+import livekit.LivekitModels.AudioTrackFeature
 import livekit.LivekitRtc
 import livekit.LivekitRtc.JoinResponse
 import livekit.LivekitRtc.ReconnectResponse
-import okhttp3.*
+import livekit.org.webrtc.IceCandidate
+import livekit.org.webrtc.PeerConnection
+import livekit.org.webrtc.SessionDescription
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
-import org.webrtc.IceCandidate
-import org.webrtc.PeerConnection
-import org.webrtc.SessionDescription
-import java.util.*
+import java.util.Date
 import javax.inject.Inject
 import javax.inject.Named
 import javax.inject.Singleton
@@ -53,7 +84,7 @@ constructor(
     private var currentWs: WebSocket? = null
     private var isReconnecting: Boolean = false
     var listener: Listener? = null
-    private var serverVersion: Semver? = null
+    internal var serverVersion: Semver? = null
     private var lastUrl: String? = null
     private var lastOptions: ConnectOptions? = null
     private var lastRoomOptions: RoomOptions? = null
@@ -61,27 +92,39 @@ constructor(
     // join will always return a JoinResponse.
     // reconnect will return a ReconnectResponse or a Unit if a different response was received.
     private var joinContinuation: CancellableContinuation<
-            Either<
-                    JoinResponse,
-                    Either<ReconnectResponse, Unit>>>? = null
+        Either<
+            JoinResponse,
+            Either<ReconnectResponse, Unit>,
+            >,
+        >? = null
     private lateinit var coroutineScope: CloseableCoroutineScope
 
+    /**
+     * @see [startRequestQueue]
+     */
+    private val requestFlow = MutableSharedFlow<LivekitRtc.SignalRequest>(Int.MAX_VALUE)
     private val requestFlowJobLock = Object()
     private var requestFlowJob: Job? = null
-    private val requestFlow = MutableSharedFlow<LivekitRtc.SignalRequest>(Int.MAX_VALUE)
 
-    private val responseFlow = MutableSharedFlow<LivekitRtc.SignalResponse>(Int.MAX_VALUE)
+    /**
+     * @see [onReadyForResponses]
+     */
+    private val responseFlow = MutableSharedFlow<Pair<WebSocket, LivekitRtc.SignalResponse>>(Int.MAX_VALUE)
+    private val responseFlowJobLock = Object()
+    private var responseFlowJob: Job? = null
 
     private var pingJob: Job? = null
     private var pongJob: Job? = null
     private var pingTimeoutDurationMillis: Long = 0
     private var pingIntervalDurationMillis: Long = 0
+    private var rtt: Long = 0
 
     var connectionState: ConnectionState = ConnectionState.DISCONNECTED
 
     /**
      * @throws Exception if fails to connect.
      */
+    @Throws(Exception::class)
     suspend fun join(
         url: String,
         token: String,
@@ -95,6 +138,8 @@ constructor(
     /**
      * @throws Exception if fails to connect.
      */
+    @Throws(Exception::class)
+    @VisibleForTesting
     suspend fun reconnect(url: String, token: String, participantSid: String?): Either<ReconnectResponse, Unit> {
         val reconnectResponse = connect(
             url,
@@ -104,7 +149,7 @@ constructor(
                     reconnect = true
                     this.participantSid = participantSid
                 },
-            lastRoomOptions ?: RoomOptions()
+            lastRoomOptions ?: RoomOptions(),
         )
         return (reconnectResponse as Either.Right).value
     }
@@ -113,12 +158,12 @@ constructor(
         url: String,
         token: String,
         options: ConnectOptions,
-        roomOptions: RoomOptions
+        roomOptions: RoomOptions,
     ): Either<JoinResponse, Either<ReconnectResponse, Unit>> {
         // Clean up any pre-existing connection.
-        close(reason = "Starting new connection")
+        close(reason = "Starting new connection", shouldClearQueuedRequests = false)
 
-        val wsUrlString = "$url/rtc" + createConnectionParams(token, getClientInfo(), options, roomOptions)
+        val wsUrlString = "${url.toWebsocketUrl()}/rtc" + createConnectionParams(token, getClientInfo(), options, roomOptions)
         isReconnecting = options.reconnect
 
         LKLog.i { "connecting to $wsUrlString" }
@@ -143,9 +188,8 @@ constructor(
         token: String,
         clientInfo: LivekitModels.ClientInfo,
         options: ConnectOptions,
-        roomOptions: RoomOptions
+        roomOptions: RoomOptions,
     ): String {
-
         val queryParams = mutableListOf<Pair<String, String>>()
         queryParams.add(CONNECT_QUERY_TOKEN to token)
         queryParams.add(CONNECT_QUERY_PROTOCOL to options.protocolVersion.value.toString())
@@ -184,10 +228,17 @@ constructor(
      * Should be called after resolving the join message.
      */
     fun onReadyForResponses() {
-        coroutineScope.launch {
-            responseFlow.collect {
-                responseFlow.resetReplayCache()
-                handleSignalResponseImpl(it)
+        if (responseFlowJob != null) {
+            return
+        }
+        synchronized(responseFlowJobLock) {
+            if (responseFlowJob == null) {
+                responseFlowJob = coroutineScope.launch {
+                    responseFlow.collect { (ws, response) ->
+                        responseFlow.resetReplayCache()
+                        handleSignalResponseImpl(ws, response)
+                    }
+                }
             }
         }
     }
@@ -217,21 +268,33 @@ constructor(
         startRequestQueue()
     }
 
-    //--------------------------------- WebSocket Listener --------------------------------------//
+    // --------------------------------- WebSocket Listener --------------------------------------//
     override fun onMessage(webSocket: WebSocket, text: String) {
+        if (webSocket != currentWs) {
+            // Possibly message from old websocket, discard.
+            return
+        }
+
         LKLog.w { "received JSON message, unsupported in this version." }
     }
 
     override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+        if (webSocket != currentWs) {
+            // Possibly message from old websocket, discard.
+            return
+        }
         val byteArray = bytes.toByteArray()
         val signalResponseBuilder = LivekitRtc.SignalResponse.newBuilder()
             .mergeFrom(byteArray)
         val response = signalResponseBuilder.build()
 
-        handleSignalResponse(response)
+        handleSignalResponse(webSocket, response)
     }
 
     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+        if (webSocket != currentWs) {
+            return
+        }
         handleWebSocketClose(reason, code)
     }
 
@@ -240,10 +303,13 @@ constructor(
     }
 
     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+        if (webSocket != currentWs) {
+            return
+        }
         var reason: String? = null
         try {
             lastUrl?.let {
-                val validationUrl = "http" + it.substring(2).replaceFirst("/rtc?", "/rtc/validate?")
+                val validationUrl = it.toHttpUrl().replaceFirst("/rtc?", "/rtc/validate?")
                 val request = Request.Builder().url(validationUrl).build()
                 val resp = okHttpClient.newCall(request).execute()
                 val body = resp.body
@@ -274,7 +340,7 @@ constructor(
             // Handle websocket closure here.
             handleWebSocketClose(
                 reason = reason ?: response?.toString() ?: t.localizedMessage ?: "websocket failure",
-                code = response?.code ?: CLOSE_REASON_WEBSOCKET_FAILURE
+                code = response?.code ?: CLOSE_REASON_WEBSOCKET_FAILURE,
             )
         }
     }
@@ -289,13 +355,14 @@ constructor(
         pongJob?.cancel()
     }
 
-    //------------------------------- End WebSocket Listener ------------------------------------//
+    // ------------------------------- End WebSocket Listener ------------------------------------//
 
     private fun fromProtoSessionDescription(sd: LivekitRtc.SessionDescription): SessionDescription {
         val rtcSdpType = when (sd.type) {
             SD_TYPE_ANSWER -> SessionDescription.Type.ANSWER
             SD_TYPE_OFFER -> SessionDescription.Type.OFFER
             SD_TYPE_PRANSWER -> SessionDescription.Type.PRANSWER
+            SD_TYPE_ROLLBACK -> SessionDescription.Type.ROLLBACK
             else -> throw IllegalArgumentException("invalid RTC SdpType: ${sd.type}")
         }
         return SessionDescription(rtcSdpType, sd.sdp)
@@ -323,7 +390,7 @@ constructor(
         val iceCandidateJSON = IceCandidateJSON(
             candidate = candidate.sdp,
             sdpMid = candidate.sdpMid,
-            sdpMLineIndex = candidate.sdpMLineIndex
+            sdpMLineIndex = candidate.sdpMLineIndex,
         )
 
         val trickleRequest = LivekitRtc.TrickleRequest.newBuilder()
@@ -358,12 +425,21 @@ constructor(
         cid: String,
         name: String,
         type: LivekitModels.TrackType,
-        builder: LivekitRtc.AddTrackRequest.Builder = LivekitRtc.AddTrackRequest.newBuilder()
+        stream: String?,
+        builder: LivekitRtc.AddTrackRequest.Builder = LivekitRtc.AddTrackRequest.newBuilder(),
     ) {
-        val addTrackRequest = builder
-            .setCid(cid)
-            .setName(name)
-            .setType(type)
+        val encryptionType = lastRoomOptions?.e2eeOptions?.encryptionType ?: LivekitModels.Encryption.Type.NONE
+        val addTrackRequest = builder.apply {
+            setCid(cid)
+            setName(name)
+            setType(type)
+            if (stream != null) {
+                setStream(stream)
+            } else {
+                clearStream()
+            }
+            encryption = encryptionType
+        }
         val request = LivekitRtc.SignalRequest.newBuilder()
             .setAddTrack(addTrackRequest)
             .build()
@@ -423,7 +499,7 @@ constructor(
 
     fun sendUpdateSubscriptionPermissions(
         allParticipants: Boolean,
-        participantTrackPermissions: List<ParticipantTrackPermission>
+        participantTrackPermissions: List<ParticipantTrackPermission>,
     ) {
         val update = LivekitRtc.SubscriptionPermission.newBuilder()
             .setAllParticipants(allParticipants)
@@ -436,10 +512,11 @@ constructor(
         sendRequest(request)
     }
 
-    fun sendUpdateLocalMetadata(metadata: String?, name: String?) {
+    fun sendUpdateLocalMetadata(metadata: String?, name: String?, attributes: Map<String, String>? = emptyMap()) {
         val update = LivekitRtc.UpdateParticipantMetadata.newBuilder()
             .setMetadata(metadata ?: "")
             .setName(name ?: "")
+            .putAllAttributes(attributes)
 
         val request = LivekitRtc.SignalRequest.newBuilder()
             .setUpdateMetadata(update)
@@ -465,9 +542,51 @@ constructor(
     }
 
     fun sendLeave() {
-        val request = LivekitRtc.SignalRequest.newBuilder()
-            .setLeave(LivekitRtc.LeaveRequest.newBuilder().build())
-            .build()
+        val request = with(LivekitRtc.SignalRequest.newBuilder()) {
+            leave = with(LivekitRtc.LeaveRequest.newBuilder()) {
+                reason = LivekitModels.DisconnectReason.CLIENT_INITIATED
+                // server doesn't process this field, keeping it here to indicate the intent of a full disconnect
+                action = LivekitRtc.LeaveRequest.Action.DISCONNECT
+                build()
+            }
+            build()
+        }
+
+        sendRequest(request)
+    }
+
+    fun sendPing(): Long {
+        val time = Date().time
+        sendRequest(
+            with(LivekitRtc.SignalRequest.newBuilder()) {
+                ping = time
+                build()
+            },
+        )
+        sendRequest(
+            with(LivekitRtc.SignalRequest.newBuilder()) {
+                pingReq = with(LivekitRtc.Ping.newBuilder()) {
+                    rtt = this@SignalClient.rtt
+                    timestamp = time
+                    build()
+                }
+                build()
+            },
+        )
+
+        return time
+    }
+
+    fun sendUpdateLocalAudioTrack(trackSid: String, features: Collection<AudioTrackFeature>) {
+        val request = with(LivekitRtc.SignalRequest.newBuilder()) {
+            updateAudioTrack = with(LivekitRtc.UpdateLocalAudioTrack.newBuilder()) {
+                setTrackSid(trackSid)
+                addAllFeatures(features)
+                build()
+            }
+            build()
+        }
+
         sendRequest(request)
     }
 
@@ -495,7 +614,11 @@ constructor(
         }
     }
 
-    private fun handleSignalResponse(response: LivekitRtc.SignalResponse) {
+    private fun handleSignalResponse(ws: WebSocket, response: LivekitRtc.SignalResponse) {
+        if (ws != currentWs) {
+            return
+        }
+
         LKLog.v { "response: $response" }
 
         if (!isConnected) {
@@ -516,7 +639,7 @@ constructor(
                 joinContinuation?.resumeWith(Result.success(Either.Left(response.join)))
             } else if (response.hasLeave()) {
                 // Some reconnects may immediately send leave back without a join response first.
-                handleSignalResponseImpl(response)
+                handleSignalResponseImpl(ws, response)
             } else if (isReconnecting) {
                 // When reconnecting, any message received means signal reconnected.
                 // Newer servers will send a reconnect response first
@@ -540,56 +663,77 @@ constructor(
                 return
             }
         }
-        responseFlow.tryEmit(response)
+        responseFlow.tryEmit(ws to response)
     }
 
-    private fun handleSignalResponseImpl(response: LivekitRtc.SignalResponse) {
+    private fun handleSignalResponseImpl(ws: WebSocket, response: LivekitRtc.SignalResponse) {
+        if (ws != currentWs) {
+            LKLog.v { "received message from old websocket, discarding." }
+            return
+        }
+
         when (response.messageCase) {
             LivekitRtc.SignalResponse.MessageCase.ANSWER -> {
                 val sd = fromProtoSessionDescription(response.answer)
                 listener?.onAnswer(sd)
             }
+
             LivekitRtc.SignalResponse.MessageCase.OFFER -> {
                 val sd = fromProtoSessionDescription(response.offer)
                 listener?.onOffer(sd)
             }
+
             LivekitRtc.SignalResponse.MessageCase.TRICKLE -> {
                 val iceCandidateJson =
                     json.decodeFromString<IceCandidateJSON>(response.trickle.candidateInit)
                 val iceCandidate = IceCandidate(
                     iceCandidateJson.sdpMid,
                     iceCandidateJson.sdpMLineIndex,
-                    iceCandidateJson.candidate
+                    iceCandidateJson.candidate,
                 )
                 listener?.onTrickle(iceCandidate, response.trickle.target)
             }
+
             LivekitRtc.SignalResponse.MessageCase.UPDATE -> {
                 listener?.onParticipantUpdate(response.update.participantsList)
             }
+
+            LivekitRtc.SignalResponse.MessageCase.TRACK_SUBSCRIBED -> {
+                listener?.onLocalTrackSubscribed(response.trackSubscribed)
+            }
+
             LivekitRtc.SignalResponse.MessageCase.TRACK_PUBLISHED -> {
                 listener?.onLocalTrackPublished(response.trackPublished)
             }
+
             LivekitRtc.SignalResponse.MessageCase.SPEAKERS_CHANGED -> {
                 listener?.onSpeakersChanged(response.speakersChanged.speakersList)
             }
+
             LivekitRtc.SignalResponse.MessageCase.JOIN -> {
                 LKLog.d { "received unexpected extra join message?" }
             }
+
             LivekitRtc.SignalResponse.MessageCase.LEAVE -> {
                 listener?.onLeave(response.leave)
             }
+
             LivekitRtc.SignalResponse.MessageCase.MUTE -> {
                 listener?.onRemoteMuteChanged(response.mute.sid, response.mute.muted)
             }
+
             LivekitRtc.SignalResponse.MessageCase.ROOM_UPDATE -> {
                 listener?.onRoomUpdate(response.roomUpdate.room)
             }
+
             LivekitRtc.SignalResponse.MessageCase.CONNECTION_QUALITY -> {
                 listener?.onConnectionQuality(response.connectionQuality.updatesList)
             }
+
             LivekitRtc.SignalResponse.MessageCase.STREAM_STATE_UPDATE -> {
                 listener?.onStreamStateUpdate(response.streamStateUpdate.streamStatesList)
             }
+
             LivekitRtc.SignalResponse.MessageCase.SUBSCRIBED_QUALITY_UPDATE -> {
                 val versionToIgnoreUpTo = Semver("0.15.1")
                 if ((serverVersion?.compareTo(versionToIgnoreUpTo) ?: 1) <= 0) {
@@ -597,27 +741,48 @@ constructor(
                 }
                 listener?.onSubscribedQualityUpdate(response.subscribedQualityUpdate)
             }
+
             LivekitRtc.SignalResponse.MessageCase.SUBSCRIPTION_PERMISSION_UPDATE -> {
                 listener?.onSubscriptionPermissionUpdate(response.subscriptionPermissionUpdate)
             }
+
             LivekitRtc.SignalResponse.MessageCase.REFRESH_TOKEN -> {
                 listener?.onRefreshToken(response.refreshToken)
             }
+
             LivekitRtc.SignalResponse.MessageCase.TRACK_UNPUBLISHED -> {
                 listener?.onLocalTrackUnpublished(response.trackUnpublished)
             }
+
             LivekitRtc.SignalResponse.MessageCase.PONG -> {
                 resetPingTimeout()
             }
+
             LivekitRtc.SignalResponse.MessageCase.PONG_RESP -> {
-                // TODO
+                rtt = Date().time - response.pongResp.lastPingTimestamp
+                resetPingTimeout()
             }
+
             LivekitRtc.SignalResponse.MessageCase.RECONNECT -> {
                 // TODO
             }
+
+            LivekitRtc.SignalResponse.MessageCase.SUBSCRIPTION_RESPONSE -> {
+                // TODO
+            }
+
+            LivekitRtc.SignalResponse.MessageCase.REQUEST_RESPONSE -> {
+                // TODO
+            }
+
             LivekitRtc.SignalResponse.MessageCase.MESSAGE_NOT_SET,
-            null -> {
+            null,
+            -> {
                 LKLog.v { "empty messageCase!" }
+            }
+
+            LivekitRtc.SignalResponse.MessageCase.ROOM_MOVED -> {
+                // TODO
             }
         }
     }
@@ -627,13 +792,7 @@ constructor(
             pingJob = coroutineScope.launch {
                 while (true) {
                     delay(pingIntervalDurationMillis)
-
-                    val pingTimestamp = Date().time
-                    val pingRequest = LivekitRtc.SignalRequest.newBuilder()
-                        .setPing(pingTimestamp)
-                        .build()
-                    LKLog.v { "Sending ping: $pingTimestamp" }
-                    sendRequest(pingRequest)
+                    val pingTimestamp = sendPing()
                     startPingTimeout(pingTimestamp)
                 }
             }
@@ -661,7 +820,7 @@ constructor(
      *
      * Can be reused afterwards.
      */
-    fun close(code: Int = CLOSE_REASON_NORMAL_CLOSURE, reason: String = "Normal Closure") {
+    fun close(code: Int = CLOSE_REASON_NORMAL_CLOSURE, reason: String = "Normal Closure", shouldClearQueuedRequests: Boolean = true) {
         LKLog.v(Exception()) { "Closing SignalClient: code = $code, reason = $reason" }
         isConnected = false
         isReconnecting = false
@@ -670,6 +829,8 @@ constructor(
         }
         requestFlowJob?.cancel()
         requestFlowJob = null
+        responseFlowJob?.cancel()
+        responseFlowJob = null
         pingJob?.cancel()
         pingJob = null
         pongJob?.cancel()
@@ -678,12 +839,14 @@ constructor(
         currentWs = null
         joinContinuation?.cancel()
         joinContinuation = null
-        // TODO: support calling this from connect without wiping any queued requests.
-        //requestFlow.resetReplayCache()
+        if (shouldClearQueuedRequests) {
+            requestFlow.resetReplayCache()
+        }
         responseFlow.resetReplayCache()
         lastUrl = null
         lastOptions = null
         lastRoomOptions = null
+        serverVersion = null
     }
 
     interface Listener {
@@ -704,6 +867,7 @@ constructor(
         fun onSubscriptionPermissionUpdate(subscriptionPermissionUpdate: LivekitRtc.SubscriptionPermissionUpdate)
         fun onRefreshToken(token: String)
         fun onLocalTrackUnpublished(trackUnpublished: LivekitRtc.TrackUnpublishedResponse)
+        fun onLocalTrackSubscribed(trackSubscribed: LivekitRtc.TrackSubscribed)
     }
 
     companion object {
@@ -723,6 +887,7 @@ constructor(
         const val SD_TYPE_ANSWER = "answer"
         const val SD_TYPE_OFFER = "offer"
         const val SD_TYPE_PRANSWER = "pranswer"
+        const val SD_TYPE_ROLLBACK = "rollback"
         const val SDK_TYPE = "android"
 
         private val skipQueueTypes = listOf(
@@ -730,7 +895,8 @@ constructor(
             LivekitRtc.SignalRequest.MessageCase.TRICKLE,
             LivekitRtc.SignalRequest.MessageCase.OFFER,
             LivekitRtc.SignalRequest.MessageCase.ANSWER,
-            LivekitRtc.SignalRequest.MessageCase.SIMULATE
+            LivekitRtc.SignalRequest.MessageCase.SIMULATE,
+            LivekitRtc.SignalRequest.MessageCase.LEAVE,
         )
 
         private fun iceServer(url: String) =
@@ -761,4 +927,10 @@ enum class ProtocolVersion(val value: Int) {
     v7(7),
     v8(8),
     v9(9),
+    v10(10),
+    v11(11),
+    v12(12),
+
+    // new leave request handling
+    v13(13),
 }

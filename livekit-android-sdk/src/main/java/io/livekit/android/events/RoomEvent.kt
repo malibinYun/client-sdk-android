@@ -1,14 +1,44 @@
+/*
+ * Copyright 2023-2025 LiveKit, Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package io.livekit.android.events
 
+import io.livekit.android.annotations.Beta
+import io.livekit.android.e2ee.E2EEState
 import io.livekit.android.room.Room
-import io.livekit.android.room.participant.*
+import io.livekit.android.room.participant.ConnectionQuality
+import io.livekit.android.room.participant.LocalParticipant
+import io.livekit.android.room.participant.Participant
+import io.livekit.android.room.participant.ParticipantPermission
+import io.livekit.android.room.participant.RemoteParticipant
 import io.livekit.android.room.track.LocalTrackPublication
 import io.livekit.android.room.track.RemoteTrackPublication
 import io.livekit.android.room.track.Track
+import io.livekit.android.room.track.TrackException
 import io.livekit.android.room.track.TrackPublication
+import io.livekit.android.room.types.TranscriptionSegment
 import livekit.LivekitModels
 
 sealed class RoomEvent(val room: Room) : Event() {
+
+    /**
+     * Connected to Room
+     */
+    class Connected(room: Room) : RoomEvent(room)
+
     /**
      * A network change has been detected and LiveKit attempts to reconnect to the room
      * When reconnect attempts succeed, the room state will be kept, including tracks that are subscribed/published
@@ -45,7 +75,7 @@ sealed class RoomEvent(val room: Room) : Event() {
     class RoomMetadataChanged(
         room: Room,
         val newMetadata: String?,
-        val prevMetadata: String?
+        val prevMetadata: String?,
     ) : RoomEvent(room)
 
     // Participant callbacks
@@ -57,13 +87,29 @@ sealed class RoomEvent(val room: Room) : Event() {
     class ParticipantMetadataChanged(
         room: Room,
         val participant: Participant,
-        val prevMetadata: String?
+        val prevMetadata: String?,
+    ) : RoomEvent(room)
+
+    /**
+     * When a participant's attributes are changed, fired for all participants
+     */
+    class ParticipantAttributesChanged(
+        room: Room,
+        val participant: Participant,
+        /**
+         * The attributes that have changed and their new associated values.
+         */
+        val changedAttributes: Map<String, String>,
+        /**
+         * The old attributes prior to change.
+         */
+        val oldAttributes: Map<String, String>,
     ) : RoomEvent(room)
 
     class ParticipantNameChanged(
         room: Room,
         val participant: Participant,
-        val name: String?
+        val name: String?,
     ) : RoomEvent(room)
 
     /**
@@ -83,10 +129,26 @@ sealed class RoomEvent(val room: Room) : Event() {
     class TrackUnmuted(room: Room, val publication: TrackPublication, val participant: Participant) : RoomEvent(room)
 
     /**
+     * Fired when the first remote participant has subscribed to the localParticipant's track
+     */
+    class LocalTrackSubscribed(room: Room, val publication: LocalTrackPublication, val participant: LocalParticipant) : RoomEvent(room)
+
+    /**
      * When a new track is published to room after the local participant has joined. It will
      * not fire for tracks that are already published
      */
     class TrackPublished(room: Room, val publication: TrackPublication, val participant: Participant) : RoomEvent(room)
+
+    /**
+     * Error had occurred while publishing a track, for LocalParticipant only
+     * not fire for tracks that are already published
+     */
+    class TrackPublicationFailed(
+        room: Room,
+        val track: Track,
+        val participant: LocalParticipant,
+        e: TrackException.PublishException,
+    ) : RoomEvent(room)
 
     /**
      * A [Participant] has unpublished a track
@@ -102,7 +164,7 @@ sealed class RoomEvent(val room: Room) : Event() {
         room: Room,
         val track: Track,
         val publication: TrackPublication,
-        val participant: RemoteParticipant
+        val participant: RemoteParticipant,
     ) : RoomEvent(room)
 
     /**
@@ -112,7 +174,7 @@ sealed class RoomEvent(val room: Room) : Event() {
         room: Room,
         val sid: String,
         val exception: Exception,
-        val participant: RemoteParticipant
+        val participant: RemoteParticipant,
     ) : RoomEvent(room)
 
     /**
@@ -123,7 +185,7 @@ sealed class RoomEvent(val room: Room) : Event() {
         room: Room,
         val track: Track,
         val publications: TrackPublication,
-        val participant: RemoteParticipant
+        val participant: RemoteParticipant,
     ) : RoomEvent(room)
 
     /**
@@ -132,7 +194,7 @@ sealed class RoomEvent(val room: Room) : Event() {
     class TrackStreamStateChanged(
         room: Room,
         val trackPublication: TrackPublication,
-        val streamState: Track.StreamState
+        val streamState: Track.StreamState,
     ) : RoomEvent(room)
 
     /**
@@ -142,7 +204,7 @@ sealed class RoomEvent(val room: Room) : Event() {
         room: Room,
         val participant: RemoteParticipant,
         val trackPublication: RemoteTrackPublication,
-        val subscriptionAllowed: Boolean
+        val subscriptionAllowed: Boolean,
     ) : RoomEvent(room)
 
     /**
@@ -181,6 +243,44 @@ sealed class RoomEvent(val room: Room) : Event() {
      * The recording of a room has started/stopped.
      */
     class RecordingStatusChanged(room: Room, isRecording: Boolean) : RoomEvent(room)
+
+    /**
+     * The E2EE state of a track has changed.
+     */
+    class TrackE2EEStateEvent(
+        room: Room,
+        val track: Track,
+        val publication: TrackPublication,
+        val participant: Participant,
+        var state: E2EEState,
+    ) : RoomEvent(room)
+
+    @Beta
+    class TranscriptionReceived(
+        room: Room,
+        /**
+         * The transcription segments.
+         */
+        val transcriptionSegments: List<TranscriptionSegment>,
+        /**
+         * The applicable participant these transcriptions apply to.
+         */
+        val participant: Participant?,
+        /**
+         * The applicable track publication these transcriptions apply to.
+         */
+        val publication: TrackPublication?,
+    ) : RoomEvent(room)
+
+    /**
+     * The state for a participant has changed.
+     */
+    class ParticipantStateChanged(
+        room: Room,
+        val participant: Participant,
+        val newState: Participant.State,
+        val oldState: Participant.State,
+    ) : RoomEvent(room)
 }
 
 enum class DisconnectReason {
@@ -191,9 +291,20 @@ enum class DisconnectReason {
     PARTICIPANT_REMOVED,
     ROOM_DELETED,
     STATE_MISMATCH,
-    JOIN_FAILURE;
+    JOIN_FAILURE,
+    MIGRATION,
+    SIGNAL_CLOSE,
+    ROOM_CLOSED,
+    USER_UNAVAILABLE,
+    USER_REJECTED,
+    SIP_TRUNK_FAILURE,
+    CONNECTION_TIMEOUT,
+    MEDIA_FAILURE,
 }
 
+/**
+ * @suppress
+ */
 fun LivekitModels.DisconnectReason?.convert(): DisconnectReason {
     return when (this) {
         LivekitModels.DisconnectReason.CLIENT_INITIATED -> DisconnectReason.CLIENT_INITIATED
@@ -203,8 +314,17 @@ fun LivekitModels.DisconnectReason?.convert(): DisconnectReason {
         LivekitModels.DisconnectReason.ROOM_DELETED -> DisconnectReason.ROOM_DELETED
         LivekitModels.DisconnectReason.STATE_MISMATCH -> DisconnectReason.STATE_MISMATCH
         LivekitModels.DisconnectReason.JOIN_FAILURE -> DisconnectReason.JOIN_FAILURE
+        LivekitModels.DisconnectReason.MIGRATION -> DisconnectReason.MIGRATION
+        LivekitModels.DisconnectReason.SIGNAL_CLOSE -> DisconnectReason.SIGNAL_CLOSE
+        LivekitModels.DisconnectReason.ROOM_CLOSED -> DisconnectReason.ROOM_CLOSED
+        LivekitModels.DisconnectReason.USER_UNAVAILABLE -> DisconnectReason.USER_UNAVAILABLE
+        LivekitModels.DisconnectReason.USER_REJECTED -> DisconnectReason.USER_REJECTED
+        LivekitModels.DisconnectReason.SIP_TRUNK_FAILURE -> DisconnectReason.SIP_TRUNK_FAILURE
+        LivekitModels.DisconnectReason.CONNECTION_TIMEOUT -> DisconnectReason.CONNECTION_TIMEOUT
+        LivekitModels.DisconnectReason.MEDIA_FAILURE -> DisconnectReason.MEDIA_FAILURE
         LivekitModels.DisconnectReason.UNKNOWN_REASON,
         LivekitModels.DisconnectReason.UNRECOGNIZED,
-        null -> DisconnectReason.UNKNOWN_REASON
+        null,
+        -> DisconnectReason.UNKNOWN_REASON
     }
 }

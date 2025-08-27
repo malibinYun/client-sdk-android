@@ -34,7 +34,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlin.reflect.KProperty
 import kotlin.reflect.KProperty0
 
-
 /**
  * A little circuitous but the way this works is:
  * 1. [delegateRequested] set to true indicates that [delegate] should be filled.
@@ -58,6 +57,10 @@ internal val <T> KProperty0<T>.delegate: Any?
         }
     }
 
+/**
+ * @return the flow associated with a [FlowObservable] property,
+ * which can be collected upon to observe changes in the value.
+ */
 @Suppress("UNCHECKED_CAST")
 val <T> KProperty0<T>.flow: StateFlow<T>
     get() = delegate as StateFlow<T>
@@ -70,11 +73,14 @@ val <T> KProperty0<T>.flow: StateFlow<T>
 @MustBeDocumented
 annotation class FlowObservable
 
+/**
+ * @suppress
+ */
 @FlowObservable
-internal class MutableStateFlowDelegate<T>
+class MutableStateFlowDelegate<T>
 internal constructor(
     private val flow: MutableStateFlow<T>,
-    private val onSetValue: ((newValue: T, oldValue: T) -> Unit)? = null
+    private val onSetValue: ((newValue: T, oldValue: T) -> Unit)? = null,
 ) : MutableStateFlow<T> by flow {
 
     operator fun getValue(thisRef: Any?, property: KProperty<*>): T {
@@ -91,10 +97,13 @@ internal constructor(
     }
 }
 
+/**
+ * @suppress
+ */
 @FlowObservable
-internal class StateFlowDelegate<T>
+class StateFlowDelegate<T>
 internal constructor(
-    private val flow: StateFlow<T>
+    private val flow: StateFlow<T>,
 ) : StateFlow<T> by flow {
 
     operator fun getValue(thisRef: Any?, property: KProperty<*>): T {
@@ -105,15 +114,21 @@ internal constructor(
     }
 }
 
-internal fun <T> flowDelegate(
+/**
+ * @suppress
+ */
+fun <T> flowDelegate(
     initialValue: T,
-    onSetValue: ((newValue: T, oldValue: T) -> Unit)? = null
+    onSetValue: ((newValue: T, oldValue: T) -> Unit)? = null,
 ): MutableStateFlowDelegate<T> {
     return MutableStateFlowDelegate(MutableStateFlow(initialValue), onSetValue)
 }
 
-internal fun <T> flowDelegate(
-    stateFlow: StateFlow<T>
+/**
+ * @suppress
+ */
+fun <T> flowDelegate(
+    stateFlow: StateFlow<T>,
 ): StateFlowDelegate<T> {
     return StateFlowDelegate(stateFlow)
 }

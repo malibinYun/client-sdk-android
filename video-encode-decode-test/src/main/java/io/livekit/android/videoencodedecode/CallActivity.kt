@@ -1,3 +1,19 @@
+/*
+ * Copyright 2025 LiveKit, Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package io.livekit.android.videoencodedecode
 
 import android.os.Bundle
@@ -18,8 +34,7 @@ import androidx.constraintlayout.compose.Dimension
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.CreationExtras
-import com.google.accompanist.pager.ExperimentalPagerApi
-import io.livekit.android.composesample.ui.theme.AppTheme
+import io.livekit.android.videoencodedecode.ui.theme.AppTheme
 import kotlinx.parcelize.Parcelize
 
 class CallActivity : AppCompatActivity() {
@@ -33,7 +48,6 @@ class CallActivity : AppCompatActivity() {
 
         val viewModelProvider = ViewModelProvider(this, object : ViewModelProvider.Factory {
             override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
-
                 val args = intent.getParcelableExtra<BundleArgs>(KEY_ARGS)
                     ?: throw NullPointerException("args is null!")
 
@@ -87,7 +101,8 @@ class CallActivity : AppCompatActivity() {
                             bottom.linkTo(bottomConnectionItem.top)
                             width = Dimension.fillToConstraints
                             height = Dimension.fillToConstraints
-                        }) {
+                        }
+                ) {
                     ConnectionItem(viewModel = viewModel1)
                 }
 
@@ -104,7 +119,8 @@ class CallActivity : AppCompatActivity() {
                             bottom.linkTo(parent.bottom)
                             width = Dimension.fillToConstraints
                             height = Dimension.fillToConstraints
-                        }) {
+                        }
+                ) {
                     ConnectionItem(viewModel = viewModel2)
                 }
             }

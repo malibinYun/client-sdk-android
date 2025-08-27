@@ -22,7 +22,19 @@
 
 # WebRTC
 #########################################
--keep class org.webrtc.** { *; }
+-keep class livekit.org.webrtc.** { *; }
+
+# JNI Zero initialization (required for WebRTC native method registration)
+-keep class livekit.org.jni_zero.JniInit {
+    # Keep the init method un-obfuscated for native code callback
+    private static java.lang.Object[] init();
+}
+
+# NIST sdp parser
+#########################################
+-keep class android.gov.nist.** { *; }
+-dontwarn com.sun.nio.sctp.**
+-dontwarn org.apache.log4j.**
 
 # Protobuf
 #########################################

@@ -1,3 +1,19 @@
+/*
+ * Copyright 2023-2025 LiveKit, Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package io.livekit.android.videoencodedecode
 
 import androidx.compose.foundation.layout.Box
@@ -5,7 +21,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.Icon
 import androidx.compose.material.Surface
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.currentCompositeKeyHash
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -21,9 +44,8 @@ import io.livekit.android.room.participant.Participant
 import io.livekit.android.room.track.RemoteVideoTrack
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoTrack
-import io.livekit.android.room.track.video.ComposeVisibility
 import io.livekit.android.util.flow
-import kotlinx.coroutines.flow.*
+import io.livekit.android.videoencodedecode.ui.ComposeVisibility
 
 /**
  * Widget for displaying a VideoTrack. Handles the Compose <-> AndroidView interop needed to use
@@ -35,7 +57,6 @@ fun VideoItem(
     videoTrack: VideoTrack,
     modifier: Modifier = Modifier
 ) {
-
     val videoSinkVisibility = remember(room, videoTrack) { ComposeVisibility() }
     var boundVideoTrack by remember { mutableStateOf<VideoTrack?>(null) }
     var videoView: TextureViewRenderer? by remember { mutableStateOf(null) }
@@ -112,6 +133,7 @@ fun VideoItem(
 }
 
 const val VIDEO_FRAME_INDICATOR = "frame_indicator"
+
 /**
  * This widget primarily serves as a way to observe changes in [videoTracks].
  */
@@ -121,7 +143,7 @@ fun VideoItemTrackSelector(
     participant: Participant,
     modifier: Modifier = Modifier
 ) {
-    val videoTrackMap by participant::videoTracks.flow.collectAsState(initial = emptyList())
+    val videoTrackMap by participant::videoTrackPublications.flow.collectAsState(initial = emptyList())
     val videoPubs = videoTrackMap.filter { (pub) -> pub.subscribed }
         .map { (pub) -> pub }
     val videoTrack = videoPubs.firstOrNull { pub -> pub.source == Track.Source.SCREEN_SHARE }?.track as? VideoTrack
@@ -137,7 +159,7 @@ fun VideoItemTrackSelector(
     } else {
         Box(modifier = modifier) {
             Icon(
-                painter = painterResource(id = R.drawable.outline_videocam_off_24),
+                painter = painterResource(id = io.livekit.android.sample.common.R.drawable.outline_videocam_off_24),
                 contentDescription = null,
                 tint = Color.White,
                 modifier = Modifier.align(Alignment.Center)

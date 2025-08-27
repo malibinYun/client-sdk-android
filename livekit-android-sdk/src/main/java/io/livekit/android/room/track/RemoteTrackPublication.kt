@@ -1,3 +1,19 @@
+/*
+ * Copyright 2023-2024 LiveKit, Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package io.livekit.android.room.track
 
 import io.livekit.android.dagger.InjectionNames
@@ -18,7 +34,6 @@ class RemoteTrackPublication(
     private val ioDispatcher: CoroutineDispatcher,
 ) : TrackPublication(info, track, participant) {
 
-    @OptIn(FlowPreview::class)
     override var track: Track?
         get() = super.track
         set(value) {
@@ -51,7 +66,7 @@ class RemoteTrackPublication(
 
     private var unsubscribed: Boolean = false
     private var disabled: Boolean = false
-    private var videoQuality: LivekitModels.VideoQuality? = LivekitModels.VideoQuality.HIGH
+    private var videoQuality: VideoQuality? = VideoQuality.HIGH
     private var videoDimensions: Track.Dimensions? = null
     private var fps: Int? = null
 
@@ -107,7 +122,7 @@ class RemoteTrackPublication(
         unsubscribed = !subscribed
         val participant = this.participant.get() as? RemoteParticipant ?: return
         val participantTracks = with(LivekitModels.ParticipantTracks.newBuilder()) {
-            participantSid = participant.sid
+            participantSid = participant.sid.value
             addTrackSids(sid)
             build()
         }
@@ -136,11 +151,11 @@ class RemoteTrackPublication(
      *
      * Will override previous calls to [setVideoDimensions].
      */
-    fun setVideoQuality(quality: LivekitModels.VideoQuality) {
-        if (isAutoManaged
-            || !subscribed
-            || quality == videoQuality
-            || track !is VideoTrack
+    fun setVideoQuality(quality: VideoQuality) {
+        if (isAutoManaged ||
+            !subscribed ||
+            quality == videoQuality ||
+            track !is VideoTrack
         ) {
             return
         }
@@ -155,10 +170,10 @@ class RemoteTrackPublication(
      * Will override previous calls to [setVideoQuality].
      */
     fun setVideoDimensions(dimensions: Track.Dimensions) {
-        if (isAutoManaged
-            || !subscribed
-            || videoDimensions == dimensions
-            || track !is VideoTrack
+        if (isAutoManaged ||
+            !subscribed ||
+            videoDimensions == dimensions ||
+            track !is VideoTrack
         ) {
             return
         }
@@ -172,10 +187,10 @@ class RemoteTrackPublication(
      * Update the fps that the server will use for determining the video quality to send down.
      */
     fun setVideoFps(fps: Int?) {
-        if (isAutoManaged
-            || !subscribed
-            || this.fps == fps
-            || track !is VideoTrack
+        if (isAutoManaged ||
+            !subscribed ||
+            this.fps == fps ||
+            track !is VideoTrack
         ) {
             return
         }
@@ -207,7 +222,7 @@ class RemoteTrackPublication(
         val participant = this.participant.get() as? RemoteParticipant ?: return
 
         val rtcTrack = track?.rtcTrack
-        if (rtcTrack is org.webrtc.VideoTrack) {
+        if (rtcTrack is livekit.org.webrtc.VideoTrack) {
             rtcTrack.setShouldReceive(!disabled)
         }
 
@@ -215,8 +230,8 @@ class RemoteTrackPublication(
             sid,
             disabled,
             videoDimensions,
-            videoQuality,
-            fps
+            videoQuality?.toProto(),
+            fps,
         )
     }
 
@@ -234,6 +249,6 @@ class RemoteTrackPublication(
         /**
          * Not subscribed.
          */
-        UNSUBSCRIBED
+        UNSUBSCRIBED,
     }
 }

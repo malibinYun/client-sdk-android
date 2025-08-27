@@ -9,26 +9,43 @@
  */
 package io.livekit.android.renderer
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.Resources.NotFoundException
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.os.Looper
 import android.util.AttributeSet
+import android.util.Log
 import android.view.SurfaceHolder
 import android.view.TextureView
 import android.view.View
 import io.livekit.android.room.track.video.ViewVisibility
-import org.webrtc.*
-import org.webrtc.RendererCommon.*
+import io.livekit.android.util.LKLog
+import livekit.org.webrtc.EglBase
+import livekit.org.webrtc.EglRenderer
+import livekit.org.webrtc.GlRectDrawer
+import livekit.org.webrtc.Logging
+import livekit.org.webrtc.RendererCommon.GlDrawer
+import livekit.org.webrtc.RendererCommon.RendererEvents
+import livekit.org.webrtc.RendererCommon.ScalingType
+import livekit.org.webrtc.RendererCommon.VideoLayoutMeasure
+import livekit.org.webrtc.SurfaceEglRenderer
+import livekit.org.webrtc.ThreadUtils
+import livekit.org.webrtc.VideoFrame
+import livekit.org.webrtc.VideoSink
 import java.util.concurrent.CountDownLatch
-
 
 /**
  * Display the video stream on a TextureView.
  */
-open class TextureViewRenderer : TextureView, SurfaceHolder.Callback, TextureView.SurfaceTextureListener, VideoSink,
-    RendererEvents, ViewVisibility.Notifier {
+open class TextureViewRenderer :
+    TextureView,
+    SurfaceHolder.Callback,
+    TextureView.SurfaceTextureListener,
+    VideoSink,
+    RendererEvents,
+    ViewVisibility.Notifier {
     // Cached resource name.
     private val resourceName: String
     private val videoLayoutMeasure = VideoLayoutMeasure()
@@ -43,6 +60,7 @@ open class TextureViewRenderer : TextureView, SurfaceHolder.Callback, TextureVie
     private var enableFixedSize = false
     private var surfaceWidth = 0
     private var surfaceHeight = 0
+    private var initialized = false
 
     /**
      * Standard View constructor. In order to render something, you must first call init().
@@ -68,6 +86,7 @@ open class TextureViewRenderer : TextureView, SurfaceHolder.Callback, TextureVie
      * `drawer`. It is allowed to call init() to reinitialize the renderer after a previous
      * init()/release() cycle.
      */
+
     /**
      * Initialize this class, sharing resources with `sharedContext`. It is allowed to call init() to
      * reinitialize the renderer after a previous init()/release() cycle.
@@ -75,14 +94,21 @@ open class TextureViewRenderer : TextureView, SurfaceHolder.Callback, TextureVie
     @JvmOverloads
     fun init(
         sharedContext: EglBase.Context?,
-        rendererEvents: RendererEvents?, configAttributes: IntArray? = EglBase.CONFIG_PLAIN,
-        drawer: GlDrawer? = GlRectDrawer()
+        rendererEvents: RendererEvents?,
+        configAttributes: IntArray? = EglBase.CONFIG_PLAIN,
+        drawer: GlDrawer? = GlRectDrawer(),
     ) {
         ThreadUtils.checkIsOnMainThread()
+
+        if (initialized) {
+            LKLog.w { "Reinitializing already initialized TextureViewRenderer." }
+        }
+        initialized = true
+
         this.rendererEvents = rendererEvents
         rotatedFrameWidth = 0
         rotatedFrameHeight = 0
-        eglRenderer.init(sharedContext, this /* rendererEvents */, configAttributes, drawer)
+        eglRenderer.init(sharedContext, this, configAttributes, drawer)
     }
 
     /**
@@ -92,6 +118,7 @@ open class TextureViewRenderer : TextureView, SurfaceHolder.Callback, TextureVie
      * don't call this function, the GL resources might leak.
      */
     fun release() {
+        initialized = false
         eglRenderer.release()
     }
 
@@ -102,10 +129,12 @@ open class TextureViewRenderer : TextureView, SurfaceHolder.Callback, TextureVie
      * It should be lightweight and must not call removeFrameListener.
      * @param scale    The scale of the Bitmap passed to the callback, or 0 if no Bitmap is
      * required.
-     * @param drawer   Custom drawer to use for this frame listener.
+     * @param drawerParam   Custom drawer to use for this frame listener.
      */
     fun addFrameListener(
-        listener: EglRenderer.FrameListener?, scale: Float, drawerParam: GlDrawer?
+        listener: EglRenderer.FrameListener?,
+        scale: Float,
+        drawerParam: GlDrawer?,
     ) {
         eglRenderer.addFrameListener(listener, scale, drawerParam)
     }
@@ -155,12 +184,12 @@ open class TextureViewRenderer : TextureView, SurfaceHolder.Callback, TextureVie
 
     fun setScalingType(
         scalingTypeMatchOrientation: ScalingType?,
-        scalingTypeMismatchOrientation: ScalingType?
+        scalingTypeMismatchOrientation: ScalingType?,
     ) {
         ThreadUtils.checkIsOnMainThread()
         videoLayoutMeasure.setScalingType(
             scalingTypeMatchOrientation,
-            scalingTypeMismatchOrientation
+            scalingTypeMismatchOrientation,
         )
         requestLayout()
     }
@@ -184,7 +213,11 @@ open class TextureViewRenderer : TextureView, SurfaceHolder.Callback, TextureVie
     }
 
     // VideoSink interface.
+    @SuppressLint("LogNotTimber")
     override fun onFrame(frame: VideoFrame) {
+        if (!initialized) {
+            Log.e("TextureViewRenderer", "Received frame when not initialized! You must call Room.initVideoRenderer(view) before using this view!")
+        }
         eglRenderer.onFrame(frame)
     }
 
@@ -221,14 +254,14 @@ open class TextureViewRenderer : TextureView, SurfaceHolder.Callback, TextureVie
             val width = Math.min(width, drawnFrameWidth)
             val height = Math.min(height, drawnFrameHeight)
             logD(
-                "updateSurfaceSize. Layout size: " + getWidth() + "x" + getHeight() + ", frame size: "
-                        + rotatedFrameWidth + "x" + rotatedFrameHeight + ", requested surface size: " + width
-                        + "x" + height + ", old surface size: " + surfaceWidth + "x" + surfaceHeight
+                "updateSurfaceSize. Layout size: " + getWidth() + "x" + getHeight() + ", frame size: " +
+                    rotatedFrameWidth + "x" + rotatedFrameHeight + ", requested surface size: " + width +
+                    "x" + height + ", old surface size: " + surfaceWidth + "x" + surfaceHeight,
             )
             if (width != surfaceWidth || height != surfaceHeight) {
                 surfaceWidth = width
                 surfaceHeight = height
-                adjustAspectRatio(surfaceWidth, surfaceHeight);
+                adjustAspectRatio(surfaceWidth, surfaceHeight)
             }
         } else {
             surfaceHeight = 0
@@ -257,8 +290,8 @@ open class TextureViewRenderer : TextureView, SurfaceHolder.Callback, TextureVie
         val xoff = (viewWidth - newWidth) / 2
         val yoff = (viewHeight - newHeight) / 2
         logD(
-            "video=" + videoWidth + "x" + videoHeight + " view=" + viewWidth + "x" + viewHeight
-                    + " newView=" + newWidth + "x" + newHeight + " off=" + xoff + "," + yoff
+            "video=" + videoWidth + "x" + videoHeight + " view=" + viewWidth + "x" + viewHeight +
+                " newView=" + newWidth + "x" + newHeight + " off=" + xoff + "," + yoff,
         )
         val txform = Matrix()
         getTransform(txform)
@@ -352,7 +385,7 @@ open class TextureViewRenderer : TextureView, SurfaceHolder.Callback, TextureVie
     }
 
     companion object {
-        private const val TAG = "SurfaceViewRenderer"
+        private const val TAG = "TextureViewRenderer"
     }
 
     override var viewVisibility: ViewVisibility? = null

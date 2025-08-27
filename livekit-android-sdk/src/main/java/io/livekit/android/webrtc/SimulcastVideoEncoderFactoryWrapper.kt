@@ -1,7 +1,33 @@
+/*
+ * Copyright 2023-2025 LiveKit, Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package io.livekit.android.webrtc
 
 import io.livekit.android.util.LKLog
-import org.webrtc.*
+import livekit.org.webrtc.EglBase
+import livekit.org.webrtc.HardwareVideoEncoderFactory
+import livekit.org.webrtc.SimulcastVideoEncoderFactory
+import livekit.org.webrtc.SoftwareVideoEncoderFactory
+import livekit.org.webrtc.VideoCodecInfo
+import livekit.org.webrtc.VideoCodecStatus
+import livekit.org.webrtc.VideoEncoder
+import livekit.org.webrtc.VideoEncoderFactory
+import livekit.org.webrtc.VideoEncoderFallback
+import livekit.org.webrtc.VideoFrame
+import livekit.org.webrtc.WrappedNativeVideoEncoder
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -25,7 +51,7 @@ limitations under the License.
 open class SimulcastVideoEncoderFactoryWrapper(
     sharedContext: EglBase.Context?,
     enableIntelVp8Encoder: Boolean,
-    enableH264HighProfile: Boolean
+    enableH264HighProfile: Boolean,
 ) : VideoEncoderFactory {
 
     /**
@@ -72,7 +98,6 @@ open class SimulcastVideoEncoderFactoryWrapper(
             supportedCodecInfos.addAll(hardwareVideoEncoderFactory.supportedCodecs)
             return supportedCodecInfos.toTypedArray()
         }
-
     }
 
     /**
@@ -89,12 +114,13 @@ open class SimulcastVideoEncoderFactoryWrapper(
 
         override fun initEncode(
             settings: VideoEncoder.Settings,
-            callback: VideoEncoder.Callback?
+            callback: VideoEncoder.Callback?,
         ): VideoCodecStatus {
             streamSettings = settings
-            val future = executor.submit(Callable {
-                LKLog.i {
-                    """initEncode() thread=${Thread.currentThread().name} [${Thread.currentThread().id}]
+            val future = executor.submit(
+                Callable {
+                    LKLog.i {
+                        """initEncode() thread=${Thread.currentThread().name} [${Thread.currentThread().id}]
                 |  encoder=${encoder.implementationName}
                 |  streamSettings:
                 |    numberOfCores=${settings.numberOfCores}
@@ -105,10 +131,11 @@ open class SimulcastVideoEncoderFactoryWrapper(
                 |    automaticResizeOn=${settings.automaticResizeOn}
                 |    numberOfSimulcastStreams=${settings.numberOfSimulcastStreams}
                 |    lossNotification=${settings.capabilities.lossNotification}
-            """.trimMargin()
-                }
-                return@Callable encoder.initEncode(settings, callback)
-            })
+                        """.trimMargin()
+                    }
+                    return@Callable encoder.initEncode(settings, callback)
+                },
+            )
             return future.get()
         }
 
@@ -119,43 +146,51 @@ open class SimulcastVideoEncoderFactoryWrapper(
 
         override fun encode(
             frame: VideoFrame,
-            encodeInfo: VideoEncoder.EncodeInfo?
+            encodeInfo: VideoEncoder.EncodeInfo?,
         ): VideoCodecStatus {
-            val future = executor.submit(Callable {
-                //LKLog.d { "encode() buffer=${frame.buffer}, thread=${Thread.currentThread().name} " +
-                //        "[${Thread.currentThread().id}]" }
-                if (streamSettings == null) {
-                    return@Callable encoder.encode(frame, encodeInfo)
-                } else if (frame.buffer.width == streamSettings!!.width) {
-                    return@Callable encoder.encode(frame, encodeInfo)
-                } else {
-                    // The incoming buffer is different than the streamSettings received in initEncode()
-                    // Need to scale.
-                    val originalBuffer = frame.buffer
-                    // TODO: Do we need to handle when the scale factor is weird?
-                    val adaptedBuffer = originalBuffer.cropAndScale(
-                        0, 0, originalBuffer.width, originalBuffer.height,
-                        streamSettings!!.width, streamSettings!!.height
-                    )
-                    val adaptedFrame = VideoFrame(adaptedBuffer, frame.rotation, frame.timestampNs)
-                    val result = encoder.encode(adaptedFrame, encodeInfo)
-                    adaptedBuffer.release()
-                    return@Callable result
-                }
-            })
+            val future = executor.submit(
+                Callable {
+                    // LKLog.d { "encode() buffer=${frame.buffer}, thread=${Thread.currentThread().name} " +
+                    //        "[${Thread.currentThread().id}]" }
+                    if (streamSettings == null) {
+                        return@Callable encoder.encode(frame, encodeInfo)
+                    } else if (frame.buffer.width == streamSettings!!.width) {
+                        return@Callable encoder.encode(frame, encodeInfo)
+                    } else {
+                        // The incoming buffer is different than the streamSettings received in initEncode()
+                        // Need to scale.
+                        val originalBuffer = frame.buffer
+                        // TODO: Do we need to handle when the scale factor is weird?
+                        val adaptedBuffer = originalBuffer.cropAndScale(
+                            0,
+                            0,
+                            originalBuffer.width,
+                            originalBuffer.height,
+                            streamSettings!!.width,
+                            streamSettings!!.height,
+                        )
+                        val adaptedFrame = VideoFrame(adaptedBuffer, frame.rotation, frame.timestampNs)
+                        val result = encoder.encode(adaptedFrame, encodeInfo)
+                        adaptedBuffer.release()
+                        return@Callable result
+                    }
+                },
+            )
             return future.get()
         }
 
         override fun setRateAllocation(
             allocation: VideoEncoder.BitrateAllocation?,
-            frameRate: Int
+            frameRate: Int,
         ): VideoCodecStatus {
-            val future = executor.submit(Callable {
-                return@Callable encoder.setRateAllocation(
-                    allocation,
-                    frameRate
-                )
-            })
+            val future = executor.submit(
+                Callable {
+                    return@Callable encoder.setRateAllocation(
+                        allocation,
+                        frameRate,
+                    )
+                },
+            )
             return future.get()
         }
 
@@ -169,8 +204,8 @@ open class SimulcastVideoEncoderFactoryWrapper(
             return future.get()
         }
 
-        override fun createNativeVideoEncoder(): Long {
-            val future = executor.submit(Callable { return@Callable encoder.createNativeVideoEncoder() })
+        override fun createNative(webrtcEnvRef: Long): Long {
+            val future = executor.submit(Callable { return@Callable encoder.createNative(webrtcEnvRef) })
             return future.get()
         }
 
@@ -202,7 +237,7 @@ open class SimulcastVideoEncoderFactoryWrapper(
             if (encoder == null) {
                 return null
             }
-            if(encoder is WrappedNativeVideoEncoder){
+            if (encoder is WrappedNativeVideoEncoder) {
                 return encoder
             }
             return StreamEncoderWrapper(encoder)
@@ -213,14 +248,15 @@ open class SimulcastVideoEncoderFactoryWrapper(
         }
     }
 
-
     private val primary: VideoEncoderFactory
     private val fallback: VideoEncoderFactory
     private val native: SimulcastVideoEncoderFactory
 
     init {
         val hardwareVideoEncoderFactory = HardwareVideoEncoderFactory(
-            sharedContext, enableIntelVp8Encoder, enableH264HighProfile
+            sharedContext,
+            enableIntelVp8Encoder,
+            enableH264HighProfile,
         )
         primary = StreamEncoderWrapperFactory(hardwareVideoEncoderFactory)
         fallback = StreamEncoderWrapperFactory(FallbackFactory(primary))
@@ -232,7 +268,33 @@ open class SimulcastVideoEncoderFactoryWrapper(
     }
 
     override fun getSupportedCodecs(): Array<VideoCodecInfo> {
-        return native.supportedCodecs
+        val codecs = native.supportedCodecs
+        val dedupeSet = mutableSetOf<HashableVideoCodecInfo>()
+        for (c in codecs) {
+            if (c.name.equals("vp9", ignoreCase = true) && c.params.isNullOrEmpty()) {
+                // Ignore VP9 codecs reported from HardwareVideoEncoderFactory.
+                // If allowed, will cause duplicate rtmps in the SDP.
+                // SoftwareVideoEncoderFactory will report correct params, so we use those.
+                continue
+            }
+            dedupeSet.add(HashableVideoCodecInfo.fromVideoCodecInfo(c))
+        }
+
+        return dedupeSet.map { it.originalInfo }.toTypedArray()
     }
 
+    private data class HashableVideoCodecInfo(
+        val name: String,
+        val params: Map<String, String>,
+        val scalabilityModes: List<String>,
+    ) {
+        lateinit var originalInfo: VideoCodecInfo
+
+        companion object {
+            fun fromVideoCodecInfo(codecInfo: VideoCodecInfo): HashableVideoCodecInfo {
+                return HashableVideoCodecInfo(codecInfo.name, codecInfo.params, codecInfo.scalabilityModes)
+                    .apply { originalInfo = codecInfo }
+            }
+        }
+    }
 }

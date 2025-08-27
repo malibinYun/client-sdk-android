@@ -1,9 +1,28 @@
+/*
+ * Copyright 2023-2024 LiveKit, Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package io.livekit.android
 
 import io.livekit.android.room.ProtocolVersion
-import org.webrtc.PeerConnection
+import io.livekit.android.room.Room
+import livekit.org.webrtc.PeerConnection
 
-
+/**
+ * Options for using with [Room.connect].
+ */
 data class ConnectOptions(
     /** Auto subscribe to room tracks upon connect, defaults to true */
     val autoSubscribe: Boolean = true,
@@ -33,7 +52,7 @@ data class ConnectOptions(
     /**
      * the protocol version to use with the server.
      */
-    val protocolVersion: ProtocolVersion = ProtocolVersion.v9
+    val protocolVersion: ProtocolVersion = ProtocolVersion.v13,
 ) {
     internal var reconnect: Boolean = false
     internal var participantSid: String? = null

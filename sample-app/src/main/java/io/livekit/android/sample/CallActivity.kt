@@ -1,6 +1,21 @@
+/*
+ * Copyright 2023-2025 LiveKit, Inc.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package io.livekit.android.sample
 
-import android.app.Activity
 import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 import android.os.Parcelable
@@ -10,38 +25,53 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.xwray.groupie.GroupieAdapter
+import io.livekit.android.sample.common.R
 import io.livekit.android.sample.databinding.CallActivityBinding
+import io.livekit.android.sample.dialog.showAudioProcessorSwitchDialog
 import io.livekit.android.sample.dialog.showDebugMenuDialog
 import io.livekit.android.sample.dialog.showSelectAudioDeviceDialog
+import io.livekit.android.sample.model.StressTest
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlinx.parcelize.Parcelize
 
 class CallActivity : AppCompatActivity() {
 
-    val viewModel: CallViewModel by viewModelByFactory {
+    private val viewModel: CallViewModel by viewModelByFactory {
         val args = intent.getParcelableExtra<BundleArgs>(KEY_ARGS)
             ?: throw NullPointerException("args is null!")
-        CallViewModel(args.url, args.token, application)
+
+        CallViewModel(
+            url = args.url,
+            token = args.token,
+            e2ee = args.e2eeOn,
+            e2eeKey = args.e2eeKey,
+            stressTest = args.stressTest,
+            application = application,
+        )
     }
-    lateinit var binding: CallActivityBinding
+    private lateinit var binding: CallActivityBinding
     private val screenCaptureIntentLauncher =
         registerForActivityResult(
-            ActivityResultContracts.StartActivityForResult()
+            ActivityResultContracts.StartActivityForResult(),
         ) { result ->
             val resultCode = result.resultCode
             val data = result.data
-            if (resultCode != Activity.RESULT_OK || data == null) {
+            if (resultCode != RESULT_OK || data == null) {
                 return@registerForActivityResult
             }
             viewModel.startScreenCapture(data)
         }
 
+    @androidx.camera.camera2.interop.ExperimentalCamera2Interop
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         binding = CallActivityBinding.inflate(layoutInflater)
 
         setContentView(binding.root)
@@ -53,12 +83,14 @@ class CallActivity : AppCompatActivity() {
             adapter = audienceAdapter
         }
 
-        lifecycleScope.launchWhenCreated {
-            viewModel.participants
-                .collect { participants ->
-                    val items = participants.map { participant -> ParticipantItem(viewModel.room, participant) }
-                    audienceAdapter.update(items)
-                }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.CREATED) {
+                viewModel.participants
+                    .collect { participants ->
+                        val items = participants.map { participant -> ParticipantItem(viewModel.room, participant) }
+                        audienceAdapter.update(items)
+                    }
+            }
         }
 
         // speaker view setup
@@ -67,44 +99,69 @@ class CallActivity : AppCompatActivity() {
             layoutManager = LinearLayoutManager(this@CallActivity, LinearLayoutManager.HORIZONTAL, false)
             adapter = speakerAdapter
         }
-        lifecycleScope.launchWhenCreated {
-            viewModel.primarySpeaker.collectLatest { speaker ->
-                val items = listOfNotNull(speaker)
-                    .map { participant -> ParticipantItem(viewModel.room, participant, speakerView = true) }
-                speakerAdapter.update(items)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.CREATED) {
+                viewModel.primarySpeaker.collectLatest { speaker ->
+                    val items = listOfNotNull(speaker)
+                        .map { participant -> ParticipantItem(viewModel.room, participant, speakerView = true) }
+                    speakerAdapter.update(items)
+                }
             }
         }
 
         // Controls setup
-        viewModel.cameraEnabled.observe(this) { enabled ->
-            binding.camera.setOnClickListener { viewModel.setCameraEnabled(!enabled) }
-            binding.camera.setImageResource(
-                if (enabled) R.drawable.outline_videocam_24
-                else R.drawable.outline_videocam_off_24
-            )
-            binding.flipCamera.isEnabled = enabled
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.CREATED) {
+                viewModel.cameraEnabled.collect { enabled ->
+                    binding.camera.setOnClickListener { viewModel.setCameraEnabled(!enabled) }
+                    binding.camera.setImageResource(
+                        if (enabled) {
+                            R.drawable.outline_videocam_24
+                        } else {
+                            R.drawable.outline_videocam_off_24
+                        },
+                    )
+                    binding.flipCamera.isEnabled = enabled
+                }
+            }
         }
-        viewModel.micEnabled.observe(this) { enabled ->
-            binding.mic.setOnClickListener { viewModel.setMicEnabled(!enabled) }
-            binding.mic.setImageResource(
-                if (enabled) R.drawable.outline_mic_24
-                else R.drawable.outline_mic_off_24
-            )
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.CREATED) {
+                viewModel.micEnabled.collect { enabled ->
+                    binding.mic.setOnClickListener { viewModel.setMicEnabled(!enabled) }
+                    binding.mic.setImageResource(
+                        if (enabled) {
+                            R.drawable.outline_mic_24
+                        } else {
+                            R.drawable.outline_mic_off_24
+                        },
+                    )
+                }
+            }
         }
 
         binding.flipCamera.setOnClickListener { viewModel.flipCamera() }
-        viewModel.screenshareEnabled.observe(this) { enabled ->
-            binding.screenShare.setOnClickListener {
-                if (enabled) {
-                    viewModel.stopScreenCapture()
-                } else {
-                    requestMediaProjection()
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.CREATED) {
+                viewModel.screenshareEnabled.collect { enabled ->
+                    binding.screenShare.setOnClickListener {
+                        if (enabled) {
+                            viewModel.stopScreenCapture()
+                        } else {
+                            requestMediaProjection()
+                        }
+                    }
+                    binding.screenShare.setImageResource(
+                        if (enabled) {
+                            R.drawable.baseline_cast_connected_24
+                        } else {
+                            R.drawable.baseline_cast_24
+                        },
+                    )
                 }
             }
-            binding.screenShare.setImageResource(
-                if (enabled) R.drawable.baseline_cast_connected_24
-                else R.drawable.baseline_cast_24
-            )
         }
 
         binding.message.setOnClickListener {
@@ -118,6 +175,18 @@ class CallActivity : AppCompatActivity() {
                 .setNegativeButton("Cancel") { _, _ -> }
                 .create()
                 .show()
+        }
+
+        viewModel.enhancedNsEnabled.observe(this) { enabled ->
+            binding.enhancedNs.visibility = if (enabled) {
+                android.view.View.VISIBLE
+            } else {
+                android.view.View.GONE
+            }
+        }
+
+        binding.enhancedNs.setOnClickListener {
+            showAudioProcessorSwitchDialog(viewModel)
         }
 
         binding.exit.setOnClickListener { finish() }
@@ -176,5 +245,11 @@ class CallActivity : AppCompatActivity() {
     }
 
     @Parcelize
-    data class BundleArgs(val url: String, val token: String) : Parcelable
+    data class BundleArgs(
+        val url: String,
+        val token: String,
+        val e2eeKey: String,
+        val e2eeOn: Boolean,
+        val stressTest: StressTest,
+    ) : Parcelable
 }
